@@ -90,6 +90,8 @@ export type DesktopUpdateStatus =
 
 export type DesktopRuntimeArch = "arm64" | "x64" | "other";
 export type DesktopTheme = "light" | "dark" | "system";
+/** A native macOS material the desktop shell can draw under the main window's page. */
+export type DesktopWindowMaterial = "vibrancy" | "glass";
 export type DesktopUpdateChannel = "latest" | "nightly";
 export type DesktopAppStageLabel = "Alpha" | "Beta" | "Dev" | "Nightly";
 
@@ -105,6 +107,7 @@ export const DesktopUpdateStatusSchema = Schema.Literals([
 ]);
 export const DesktopRuntimeArchSchema = Schema.Literals(["arm64", "x64", "other"]);
 export const DesktopThemeSchema = Schema.Literals(["light", "dark", "system"]);
+export const DesktopWindowMaterialSchema = Schema.Literals(["vibrancy", "glass"]);
 export const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
 export const DesktopAppStageLabelSchema = Schema.Literals(["Alpha", "Beta", "Dev", "Nightly"]);
 
@@ -1137,6 +1140,15 @@ export interface DesktopBridge {
   getRelayTelemetryEnabled: () => boolean | null;
   getPathForFile: (file: File) => string;
   getClientPlatform: () => string;
+  /**
+   * Draws a native macOS material under the left `width` CSS pixels of the main window, for a
+   * page that leaves that strip see-through; `null` removes it. Resolves with the material drawn,
+   * where `vibrancy` stands in for `glass` before macOS 26 and `null` means none (not macOS).
+   */
+  setWindowMaterial?: (
+    material: DesktopWindowMaterial | null,
+    width?: number,
+  ) => Promise<DesktopWindowMaterial | null>;
   restartAudioService?: () => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;

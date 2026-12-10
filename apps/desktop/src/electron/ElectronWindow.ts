@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 
 import * as Electron from "electron";
 
+import { hasMacWindowMaterial } from "./MacWindowMaterial.ts";
 import {
   activateWindowsForeground,
   isWindowsShellHostedForeground,
@@ -370,7 +371,12 @@ export const make = Effect.gen(function* () {
       for (const window of yield* listWindows) {
         const exit = yield* Effect.exit(
           Effect.try({
-            try: () => window.destroy(),
+            try: () => {
+              // macOS keeps a destroyed window on screen for a few frames after its page is
+              // gone, with the material alone in it.
+              if (hasMacWindowMaterial(window)) window.setOpacity(0);
+              window.destroy();
+            },
             catch: (cause) =>
               new ElectronWindowOperationError({
                 operation: "destroy-window",

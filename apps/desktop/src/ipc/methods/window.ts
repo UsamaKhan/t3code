@@ -6,6 +6,7 @@ import {
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
   DesktopThemeSchema,
+  DesktopWindowMaterialSchema,
   EDITORS,
   EditorId,
   PickedThemeFileSchema,
@@ -643,6 +644,18 @@ export const syncHtmlFullscreen = DesktopIpc.makeIpcMethod({
       state.leaving = window.isFullScreen();
       window.setFullScreen(false);
     }
+  }),
+});
+
+export const setWindowMaterial = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_WINDOW_MATERIAL_CHANNEL,
+  payload: Schema.Struct({
+    material: Schema.NullOr(DesktopWindowMaterialSchema),
+    width: Schema.Finite,
+  }),
+  result: Schema.NullOr(DesktopWindowMaterialSchema),
+  handler: Effect.fn("desktop.ipc.window.setWindowMaterial")(function* ({ material, width }) {
+    return yield* (yield* DesktopWindow.DesktopWindow).setMaterial(material, width);
   }),
 });
 

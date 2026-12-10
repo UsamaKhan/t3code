@@ -15,6 +15,7 @@ import { msg } from "gt-i18n";
 import {
   type DatabaseMigrationProgress,
   type DesktopSnapShotEvent,
+  type DesktopWindowMaterial,
   DEFAULT_CLIENT_SETTINGS,
 } from "@t3tools/contracts";
 
@@ -48,6 +49,7 @@ import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
+import { setMacWindowMaterial } from "../electron/MacWindowMaterial.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
@@ -63,6 +65,13 @@ class ContextMenuImageCopyError extends Schema.TaggedError<ContextMenuImageCopyE
 ) {
   override get message(): string {
     return "Could not copy the context-menu image.";
+  }
+}
+class WindowMaterialError extends Schema.TaggedError<WindowMaterialError>()("WindowMaterialError", {
+  cause: Schema.Defect(),
+}) {
+  override get message(): string {
+    return "Could not change the window's native material.";
   }
 }
 // Match --workspace-topbar-height in apps/web/src/index.css; native macOS buttons stay 14 points at any zoom.
@@ -158,6 +167,10 @@ export class DesktopWindow extends Context.Service<
     readonly revealThreadPopout: (name: string) => Effect.Effect<void>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
     readonly syncAppearance: Effect.Effect<void>;
+    readonly setMaterial: (
+      material: DesktopWindowMaterial | null,
+      width: number,
+    ) => Effect.Effect<DesktopWindowMaterial | null>;
   }
 >()("@t3tools/desktop/window/DesktopWindow") {}
 
@@ -362,6 +375,14 @@ function getWindowTitleBarOptions(
   };
 }
 
+// A material sits under the web contents, so the page over it is drawn without a backing.
+const SEE_THROUGH_BACKGROUND_COLOR = "#00000000";
+/** The material each window's page asked for, and its width in CSS pixels. */
+const windowMaterials = new WeakMap<
+  Electron.BrowserWindow,
+  { readonly kind: DesktopWindowMaterial; readonly width: number }
+>();
+
 function syncWindowAppearance(
   window: Electron.BrowserWindow,
   hasTitleBarOverlay: boolean,
@@ -373,7 +394,11 @@ function syncWindowAppearance(
       return;
     }
 
-    window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
+    window.setBackgroundColor(
+      windowMaterials.has(window)
+        ? SEE_THROUGH_BACKGROUND_COLOR
+        : getInitialWindowBackgroundColor(shouldUseDarkColors),
+    );
     const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
     if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
       window.setTitleBarOverlay(titleBarOverlay);
@@ -452,6 +477,32 @@ export const make = Effect.gen(function* () {
 
   const currentMainWindow = electronWindow.currentMainOrFirst.pipe(Effect.flatMap(withoutSplash));
 
+  /** Draws what `windowMaterials` holds for the window, and reports what is drawn. */
+  const applyWindowMaterial = Effect.fn("desktop.window.applyMaterial")(function* (
+    window: Electron.BrowserWindow,
+  ) {
+    const material = windowMaterials.get(window);
+    const solid = getInitialWindowBackgroundColor(yield* electronTheme.shouldUseDarkColors);
+    // The page gets its backing before the material goes, and loses it once one is under it.
+    if (material === undefined) window.setBackgroundColor(solid);
+    const drawn = yield* Effect.tryPromise({
+      try: () =>
+        setMacWindowMaterial(
+          window,
+          material?.kind ?? null,
+          Math.ceil((material?.width ?? 0) * window.webContents.getZoomFactor()),
+        ),
+      catch: (cause) => new WindowMaterialError({ cause }),
+    }).pipe(
+      Effect.catch((error) => logWindowWarning(error.message, { error }).pipe(Effect.as(null))),
+    );
+    if (window.isDestroyed()) return null;
+    // A newer request may have replaced this one while the native runtime loaded.
+    if (drawn === null && windowMaterials.get(window) === material) windowMaterials.delete(window);
+    window.setBackgroundColor(drawn === null ? solid : SEE_THROUGH_BACKGROUND_COLOR);
+    return drawn;
+  });
+
   const zoomWindow = Effect.fn("desktop.window.zoomWindow")(function* (
     window: Electron.BrowserWindow,
     direction: MainWindowZoomDirection,
@@ -461,6 +512,7 @@ export const make = Effect.gen(function* () {
       direction === "reset" ? 0 : webContents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5),
     );
     if (environment.platform === "darwin") syncMacosWindowButtons(window);
+    if (windowMaterials.has(window)) yield* applyWindowMaterial(window);
     for (const popout of threadPopouts.values()) {
       popout.webContents.setZoomLevel(webContents.getZoomLevel());
     }
@@ -510,6 +562,10 @@ export const make = Effect.gen(function* () {
       autoHideMenuBar: true,
       ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
       backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+      // Electron gives a window a compositor that can draw see-through frames only when it is
+      // constructed with a vibrancy. One that gains a material later keeps the pixels of earlier
+      // frames wherever the page uses backdrop-filter.
+      ...(environment.platform === "darwin" ? { vibrancy: "sidebar" } : {}),
       ...iconOption,
       title: environment.displayName,
       ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
@@ -535,6 +591,8 @@ export const make = Effect.gen(function* () {
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
+      // The window is solid until its page asks for a material.
+      window.setVibrancy(null);
     }
     let boundsPersistFiber: Fiber.Fiber<void, never> | undefined;
     let pendingBoundsPersistFiber: Fiber.Fiber<void, never> | undefined;
@@ -911,6 +969,15 @@ export const make = Effect.gen(function* () {
     };
     // A committed load replaces the page. A link that `will-navigate` cancels does not.
     window.webContents.on("did-navigate", closeThreadPopouts);
+    // A material belongs to the page that asked for it, as a pop-out does.
+    const dropMaterial = () => {
+      if (windowMaterials.delete(window)) runFork(applyWindowMaterial(window));
+    };
+    window.webContents.on("did-navigate", dropMaterial);
+    // As in ElectronWindow.destroyAll, for a window that is closed rather than destroyed.
+    window.webContents.once("destroyed", () => {
+      if (windowMaterials.has(window) && !window.isDestroyed()) window.setOpacity(0);
+    });
     const altMenuTap =
       environment.platform === "darwin"
         ? undefined
@@ -1090,6 +1157,7 @@ export const make = Effect.gen(function* () {
     );
     window.webContents.on("render-process-gone", (_event, details) => {
       closeThreadPopouts();
+      dropMaterial();
       const recoverable =
         details.reason === "crashed" ||
         details.reason === "oom" ||
@@ -1426,6 +1494,15 @@ export const make = Effect.gen(function* () {
         syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
       );
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
+    setMaterial: Effect.fn("desktop.window.setMaterial")(function* (material, width) {
+      const main = yield* electronWindow.main;
+      if (environment.platform !== "darwin" || Option.isNone(main) || main.value.isDestroyed()) {
+        return null;
+      }
+      if (material === null || width <= 0) windowMaterials.delete(main.value);
+      else windowMaterials.set(main.value, { kind: material, width });
+      return yield* applyWindowMaterial(main.value);
+    }),
   });
 });
 

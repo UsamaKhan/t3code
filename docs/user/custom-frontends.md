@@ -47,6 +47,37 @@ Keep these parts of the web app intact when customizing it.
 - Keep desktop hash routing so reloading a thread returns you to that thread.
 - Let the desktop bridge supply the backend address. Leave `VITE_HTTP_URL` and `VITE_WS_URL` unset. Check that the installed app supports any new bridge methods before calling them.
 
+## Draw your sidebar on a macOS material
+
+On macOS, the desktop app can draw Liquid Glass or the system’s sidebar blur under the left edge of the main window. The bundled frontend doesn’t use it. Your frontend asks for it through the desktop bridge and leaves that strip see-through.
+
+```ts
+const root = document.documentElement;
+const drawn = await window.desktopBridge?.setWindowMaterial?.("glass", sidebarWidth);
+root.style.setProperty("--window-material-width", `${sidebarWidth}px`);
+root.toggleAttribute("data-window-material", Boolean(drawn));
+```
+
+```css
+html[data-window-material] {
+  background: linear-gradient(
+    to right,
+    transparent var(--window-material-width),
+    var(--background) var(--window-material-width)
+  );
+}
+html[data-window-material] body {
+  background: transparent;
+}
+```
+
+- `"glass"` is Liquid Glass, which needs macOS 26. Earlier versions draw `"vibrancy"`, the system’s sidebar blur, in its place. The call resolves with the material that was drawn, or `null` when there is none, as on Windows and Linux.
+- The width is in CSS pixels from the window’s left edge. Call again when your sidebar’s width changes, and pass `null` when the sidebar is hidden. The app keeps the strip aligned when you zoom.
+- Fill the rest of the window from the root element, as above. A see-through page shows the desktop wherever nothing else is painted.
+- A reload removes the material, so ask again when your page loads.
+
+A material is blended with whatever is behind the window, which takes more GPU time than a solid window. Keep the strip as narrow as your sidebar.
+
 ## Keep your fork up to date
 
 Bring your fork up to date whenever T3 Code updates, or when you want upstream changes. Copy the version from **About T3 Code** and paste this into an agent thread in your fork.

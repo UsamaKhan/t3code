@@ -233,6 +233,7 @@ function layerPool(
           runMainContentsCommand:
             options.onMainContentsCommand ?? (() => Effect.die("unexpected main contents command")),
           syncAppearance: Effect.void,
+          setMaterial: () => Effect.succeed(null),
         } satisfies DesktopWindow.DesktopWindow["Service"]),
       ),
     ),
